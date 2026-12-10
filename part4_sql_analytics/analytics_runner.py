@@ -8,7 +8,9 @@ import csv
 from datetime import datetime, timedelta
 from pathlib import Path
 import sqlite3
-from typing import Dict, List, Tuple
+from typing import Dict, List, Optional, Tuple
+
+import pandas as pd
 
 MODULE_DIR = Path(__file__).parent
 SCHEMA_PATH = MODULE_DIR / "schema.sql"
@@ -222,58 +224,67 @@ def export_funnel_summary(
     return funnel_rows
 
 
-def main() -> None:
-    """Build the in-memory SQLite database and print retention & funnel analytics."""
-    conn = build_database()
+def run_sql_analytics(
+    conn: Optional[sqlite3.Connection] = None,
+    db_path: str = ":memory:",
+    queries_path: Path = QUERIES_PATH,
+    export_funnel: bool = True,
+) -> Dict[str, pd.DataFrame]:
+    """Execute queries.sql into pandas DataFrames, print KPI report, and return results."""
+    owns_connection = conn is None
+    active_conn = build_database(db_path=db_path) if conn is None else conn
+
     try:
-        counts = get_table_counts(conn)
-        print("SQLite analytics database initialized successfully.")
-        for table, count in counts.items():
-            print(f"  {table}: {count} rows")
+        sql_text = queries_path.read_text(encoding="utf-8")
+        statements = [stmt.strip() for stmt in sql_text.split(";") if stmt.strip()]
 
-        repeat_customers = conn.execute(
-            """
-            SELECT COUNT(*) AS cnt
-            FROM (
-                SELECT customer_id
-                FROM orders
-                GROUP BY customer_id
-                HAVING COUNT(*) > 1
-            )
-            """
-        ).fetchone()["cnt"]
-        print(f"  repeat_customers (>1 order): {repeat_customers}")
+        query_keys = ("retention_orders", "cohort_summary", "funnel_summary")
+        results: Dict[str, pd.DataFrame] = {}
+        for index, stmt in enumerate(statements):
+            key = query_keys[index] if index < len(query_keys) else f"query_{index + 1}"
+            results[key] = pd.read_sql_query(stmt, active_conn)
 
-        if QUERIES_PATH.exists():
-            query_results = run_retention_queries(conn)
-            order_rows = query_results[0] if len(query_results) > 0 else []
-            cohort_rows = query_results[1] if len(query_results) > 1 else []
-            print(f"\nRetention query rows: {len(order_rows)}")
-            for row in order_rows[:5]:
-                print(
-                    f"  {row['customer_id']} | rank={row['order_rank']} | "
-                    f"gap_days={row['days_since_prev_order']} | "
-                    f"cust_avg={row['customer_avg_gap_days']}"
-                )
-            print("\nCohort summary:")
-            for row in cohort_rows:
-                print(
-                    f"  cohort={row['cohort_month']} | "
-                    f"customers={row['cohort_customers']} | "
-                    f"repeat_orders={row['repeat_orders']} | "
-                    f"avg_repeat_gap_days={row['avg_repeat_gap_days']}"
-                )
+        if export_funnel and "funnel_summary" in results:
+            results["funnel_summary"].to_csv(FUNNEL_SUMMARY_PATH, index=False)
 
-            funnel_rows = export_funnel_summary(conn)
-            print(f"\nFunnel summary (exported to {FUNNEL_SUMMARY_PATH.name}):")
-            for row in funnel_rows:
-                print(
-                    f"  {row['stage']}: count={row['stage_count']} | "
-                    f"conv={row['conversion_from_created_pct']}% | "
-                    f"dropoff={row['stage_dropoff_pct']}%"
-                )
+        counts = get_table_counts(active_conn)
+        cohort_df = results.get("cohort_summary", pd.DataFrame())
+        funnel_df = results.get("funnel_summary", pd.DataFrame())
+
+        print("=" * 60)
+        print("BITESPEED HYPERLOCAL - SQL ANALYTICS KPI REPORT")
+        print("=" * 60)
+        print(
+            f"Database Loaded | Customers: {counts['customers']} | "
+            f"Orders: {counts['orders']} | Events: {counts['order_events']}"
+        )
+
+        print("\n[1] Customer Cohort Retention & Repeat Gap:")
+        if not cohort_df.empty:
+            print(cohort_df.to_string(index=False))
+        else:
+            print("  No cohort retention data available.")
+
+        print("\n[2] Order Lifecycle Conversion Funnel:")
+        if not funnel_df.empty:
+            print(funnel_df.to_string(index=False))
+            delivered_row = funnel_df.loc[funnel_df["stage"] == "DELIVERED"]
+            if not delivered_row.empty:
+                overall_conv = delivered_row["conversion_from_created_pct"].iloc[0]
+                print(f"\nOverall CREATED -> DELIVERED Conversion: {overall_conv}%")
+        else:
+            print("  No funnel data available.")
+        print("=" * 60)
+
+        return results
     finally:
-        conn.close()
+        if owns_connection:
+            active_conn.close()
+
+
+def main() -> None:
+    """Build the SQLite database and run the full SQL analytics KPI report."""
+    run_sql_analytics()
 
 
 if __name__ == "__main__":
