@@ -12,6 +12,7 @@ from typing import Dict, List, Tuple
 
 MODULE_DIR = Path(__file__).parent
 SCHEMA_PATH = MODULE_DIR / "schema.sql"
+QUERIES_PATH = MODULE_DIR / "queries.sql"
 SAMPLE_DATA_PATH = MODULE_DIR / "sample_orders.csv"
 
 _CITIES: Tuple[str, str] = ("Bengaluru", "Hyderabad")
@@ -173,8 +174,22 @@ def get_table_counts(conn: sqlite3.Connection) -> Dict[str, int]:
     return counts
 
 
+def run_retention_queries(
+    conn: sqlite3.Connection,
+    queries_path: Path = QUERIES_PATH,
+) -> List[List[sqlite3.Row]]:
+    """Execute SQL statements from queries.sql and return rows per statement."""
+    sql_text = queries_path.read_text(encoding="utf-8")
+    statements = [stmt.strip() for stmt in sql_text.split(";") if stmt.strip()]
+    results: List[List[sqlite3.Row]] = []
+    for stmt in statements:
+        rows = conn.execute(stmt).fetchall()
+        results.append(rows)
+    return results
+
+
 def main() -> None:
-    """Build the in-memory SQLite database and print a summary."""
+    """Build the in-memory SQLite database and print retention analytics."""
     conn = build_database()
     try:
         counts = get_table_counts(conn)
@@ -194,6 +209,26 @@ def main() -> None:
             """
         ).fetchone()["cnt"]
         print(f"  repeat_customers (>1 order): {repeat_customers}")
+
+        if QUERIES_PATH.exists():
+            query_results = run_retention_queries(conn)
+            order_rows = query_results[0] if len(query_results) > 0 else []
+            cohort_rows = query_results[1] if len(query_results) > 1 else []
+            print(f"\nRetention query rows: {len(order_rows)}")
+            for row in order_rows[:5]:
+                print(
+                    f"  {row['customer_id']} | rank={row['order_rank']} | "
+                    f"gap_days={row['days_since_prev_order']} | "
+                    f"cust_avg={row['customer_avg_gap_days']}"
+                )
+            print("\nCohort summary:")
+            for row in cohort_rows:
+                print(
+                    f"  cohort={row['cohort_month']} | "
+                    f"customers={row['cohort_customers']} | "
+                    f"repeat_orders={row['repeat_orders']} | "
+                    f"avg_repeat_gap_days={row['avg_repeat_gap_days']}"
+                )
     finally:
         conn.close()
 
