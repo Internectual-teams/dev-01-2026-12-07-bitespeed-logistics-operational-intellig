@@ -106,3 +106,38 @@ SELECT
 FROM order_intervals
 GROUP BY cohort_month
 ORDER BY cohort_month;
+
+-- 3. Multi-stage order lifecycle conversion funnel (DA-0002-W3-03)
+WITH stage_counts AS (
+    SELECT
+        COUNT(DISTINCT CASE WHEN event_type = 'CREATED' THEN order_id END) AS created_cnt,
+        COUNT(DISTINCT CASE WHEN event_type = 'ASSIGNED' THEN order_id END) AS assigned_cnt,
+        COUNT(DISTINCT CASE WHEN event_type = 'PICKED_UP' THEN order_id END) AS picked_up_cnt,
+        COUNT(DISTINCT CASE WHEN event_type = 'DELIVERED' THEN order_id END) AS delivered_cnt
+    FROM order_events
+),
+funnel_stages AS (
+    SELECT 1 AS stage_order, 'CREATED' AS stage, created_cnt AS stage_count, NULL AS prev_stage_count, created_cnt FROM stage_counts
+    UNION ALL
+    SELECT 2 AS stage_order, 'ASSIGNED' AS stage, assigned_cnt AS stage_count, created_cnt AS prev_stage_count, created_cnt FROM stage_counts
+    UNION ALL
+    SELECT 3 AS stage_order, 'PICKED_UP' AS stage, picked_up_cnt AS stage_count, assigned_cnt AS prev_stage_count, created_cnt FROM stage_counts
+    UNION ALL
+    SELECT 4 AS stage_order, 'DELIVERED' AS stage, delivered_cnt AS stage_count, picked_up_cnt AS prev_stage_count, created_cnt FROM stage_counts
+)
+SELECT
+    stage,
+    stage_count,
+    COALESCE(
+        ROUND(100.0 * stage_count / NULLIF(created_cnt, 0), 2),
+        0.0
+    ) AS conversion_from_created_pct,
+    CASE
+        WHEN prev_stage_count IS NULL THEN 0.0
+        ELSE COALESCE(
+            ROUND(100.0 * (prev_stage_count - stage_count) / NULLIF(prev_stage_count, 0), 2),
+            0.0
+        )
+    END AS stage_dropoff_pct
+FROM funnel_stages
+ORDER BY stage_order;

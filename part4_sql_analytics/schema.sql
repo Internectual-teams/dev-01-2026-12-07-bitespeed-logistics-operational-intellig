@@ -26,7 +26,7 @@ CREATE TABLE IF NOT EXISTS order_events (
     event_id INTEGER PRIMARY KEY AUTOINCREMENT,
     order_id TEXT NOT NULL,
     event_type TEXT NOT NULL CHECK (
-        event_type IN ('placed', 'preparing', 'picked_up', 'delivered', 'delayed')
+        event_type IN ('CREATED', 'ASSIGNED', 'PICKED_UP', 'DELIVERED', 'DELAYED')
     ),
     event_timestamp TEXT NOT NULL,
     FOREIGN KEY (order_id) REFERENCES orders (order_id)
