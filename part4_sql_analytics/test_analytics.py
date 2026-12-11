@@ -1,10 +1,14 @@
 """Unit tests for part4_sql_analytics schema and data loader (DA-0002-W3-01)."""
 
 import csv
+import io
+from contextlib import redirect_stdout
 from pathlib import Path
 import sqlite3
 import tempfile
 import unittest
+
+import pandas as pd
 
 from part4_sql_analytics.analytics_runner import (
     build_database,
@@ -13,6 +17,7 @@ from part4_sql_analytics.analytics_runner import (
     get_table_counts,
     init_schema,
     run_retention_queries,
+    run_sql_analytics,
 )
 
 
@@ -192,6 +197,37 @@ class TestSQLAnalyticsSchemaAndLoader(unittest.TestCase):
                 [r["stage"] for r in rows],
                 ["CREATED", "ASSIGNED", "PICKED_UP", "DELIVERED"],
             )
+
+    def test_run_sql_analytics_returns_dataframe_dict_and_prints_report(self) -> None:
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            outputs = run_sql_analytics(export_funnel=False)
+
+        self.assertIsInstance(outputs, dict)
+        self.assertEqual(
+            set(outputs.keys()),
+            {"retention_orders", "cohort_summary", "funnel_summary"},
+        )
+        for df in outputs.values():
+            self.assertIsInstance(df, pd.DataFrame)
+
+        self.assertEqual(len(outputs["retention_orders"]), 45)
+        self.assertEqual(len(outputs["cohort_summary"]), 1)
+        self.assertEqual(len(outputs["funnel_summary"]), 4)
+
+        report_text = buf.getvalue()
+        self.assertIn("SQL ANALYTICS KPI REPORT", report_text)
+        self.assertIn("Customer Cohort Retention", report_text)
+        self.assertIn("Order Lifecycle Conversion Funnel", report_text)
+
+    def test_run_sql_analytics_reuses_passed_connection(self) -> None:
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            outputs = run_sql_analytics(conn=self.conn, export_funnel=False)
+        self.assertEqual(len(outputs["retention_orders"]), 45)
+        # Connection should remain open when passed by caller
+        counts = get_table_counts(self.conn)
+        self.assertEqual(counts["orders"], 45)
 
 
 if __name__ == "__main__":
