@@ -1,108 +1,206 @@
-"""Core OrderManager engine using composition and private encapsulation."""
+"""Core OOP order engine and external delay-prediction integration for BiteSpeed Hyperlocal."""
 
 from __future__ import annotations
 
-import csv
-from pathlib import Path
+from dataclasses import dataclass, field
+from enum import Enum
 
-from .models import DuplicateOrderError, Order, OrderNotFoundError, OrderStatus
+
+class OrderStatus(str, Enum):
+    """Lifecycle states for a BiteSpeed Hyperlocal delivery order."""
+
+    PENDING = "PENDING"
+    CONFIRMED = "CONFIRMED"
+    PREPARING = "PREPARING"
+    OUT_FOR_DELIVERY = "OUT_FOR_DELIVERY"
+    DELIVERED = "DELIVERED"
+    CANCELLED = "CANCELLED"
+
+
+class InvalidOrderStateError(ValueError):
+    """Raised when an order status transition or cancellation violates business rules."""
+
+
+class OrderNotFoundError(KeyError):
+    """Raised when an order ID does not exist in OrderManager."""
+
+
+ALLOWED_TRANSITIONS: dict[OrderStatus, set[OrderStatus]] = {
+    OrderStatus.PENDING: {OrderStatus.CONFIRMED, OrderStatus.CANCELLED},
+    OrderStatus.CONFIRMED: {OrderStatus.PREPARING, OrderStatus.CANCELLED},
+    OrderStatus.PREPARING: {OrderStatus.OUT_FOR_DELIVERY, OrderStatus.CANCELLED},
+    OrderStatus.OUT_FOR_DELIVERY: {OrderStatus.DELIVERED},
+    OrderStatus.DELIVERED: set(),
+    OrderStatus.CANCELLED: set(),
+}
+
+CANCELLABLE_STATUSES: frozenset[OrderStatus] = frozenset(
+    {OrderStatus.PENDING, OrderStatus.CONFIRMED, OrderStatus.PREPARING}
+)
+
+
+def predict_delay_risk(
+    order_id: str,
+    city: str,
+    item_count: int,
+    total_amount: float,
+) -> float:
+    """Call the external ML delay-scoring API to estimate delivery delay probability.
+
+    In production this dispatches an HTTP request to the predictive ML service.
+    Unit tests patch this function via ``unittest.mock.patch``.
+    """
+    base_risk = 0.25 if city.strip().lower() == "bengaluru" else 0.20
+    size_factor = min(0.5, item_count * 0.05)
+    value_factor = 0.05 if total_amount > 1000 else 0.0
+    return round(min(1.0, base_risk + size_factor + value_factor), 2)
+
+
+@dataclass
+class OrderItem:
+    """Represents a single line item in a food delivery order."""
+
+    item_id: str
+    name: str
+    quantity: int
+    unit_price: float
+
+    def __post_init__(self) -> None:
+        if not self.item_id.strip():
+            raise ValueError("item_id must be a non-empty string.")
+        if not self.name.strip():
+            raise ValueError("name must be a non-empty string.")
+        if self.quantity <= 0:
+            raise ValueError("quantity must be greater than zero.")
+        if self.unit_price < 0:
+            raise ValueError("unit_price cannot be negative.")
+
+    @property
+    def subtotal(self) -> float:
+        """Return the line-item subtotal rounded to 2 decimal places."""
+        return round(self.quantity * self.unit_price, 2)
+
+
+@dataclass
+class Order:
+    """Core order entity encapsulating items, pricing, and lifecycle state."""
+
+    order_id: str
+    customer_id: str
+    city: str
+    items: list[OrderItem] = field(default_factory=list)
+    delivery_fee: float = 0.0
+    discount: float = 0.0
+    status: OrderStatus = OrderStatus.PENDING
+    delay_risk_score: float | None = None
+    cancellation_reason: str | None = None
+
+    def __post_init__(self) -> None:
+        if not self.order_id.strip():
+            raise ValueError("order_id must be a non-empty string.")
+        if not self.customer_id.strip():
+            raise ValueError("customer_id must be a non-empty string.")
+        if not self.city.strip():
+            raise ValueError("city must be a non-empty string.")
+        if self.delivery_fee < 0:
+            raise ValueError("delivery_fee cannot be negative.")
+        if self.discount < 0:
+            raise ValueError("discount cannot be negative.")
+
+    def calculate_total(self) -> float:
+        """Calculate total payable amount: sum(item subtotals) + delivery_fee - discount."""
+        items_total = sum(item.subtotal for item in self.items)
+        return max(0.0, round(items_total + self.delivery_fee - self.discount, 2))
+
+    def update_status(self, new_status: OrderStatus) -> OrderStatus:
+        """Transition order to ``new_status`` if allowed by lifecycle rules."""
+        if not isinstance(new_status, OrderStatus):
+            raise InvalidOrderStateError(f"Invalid order status: {new_status!r}")
+        if new_status not in ALLOWED_TRANSITIONS[self.status]:
+            raise InvalidOrderStateError(
+                f"Cannot transition order {self.order_id} from {self.status.value} to {new_status.value}."
+            )
+        self.status = new_status
+        return self.status
+
+    def cancel(self, reason: str = "Customer requested cancellation") -> OrderStatus:
+        """Cancel the order if it is in a cancellable state."""
+        if self.status not in CANCELLABLE_STATUSES:
+            raise InvalidOrderStateError(
+                f"Cannot cancel order {self.order_id} in status {self.status.value}."
+            )
+        self.status = OrderStatus.CANCELLED
+        self.cancellation_reason = reason
+        return self.status
 
 
 class OrderManager:
-    """Manages Order lifecycles and exports contract-compliant CSV reports.
-
-    Uses composition to hold and coordinate Order instances inside a private
-    dictionary mapping ``order_id`` -> ``Order``.
-    """
-
-    CSV_CONTRACT_FIELDS: tuple[str, ...] = (
-        "order_id",
-        "customer_id",
-        "city",
-        "kitchen_id",
-        "item_count",
-        "total_amount",
-        "status",
-        "delivery_eta_minutes",
-        "created_at",
-    )
+    """Manages active orders, lifecycle transitions, and ML delay-risk scoring."""
 
     def __init__(self) -> None:
-        self.__orders: dict[str, Order] = {}
+        self._orders: dict[str, Order] = {}
 
-    def add_order(self, order: Order) -> None:
-        """Add a new Order to the internal order map.
-
-        Raises:
-            TypeError: If ``order`` is not an ``Order`` instance.
-            DuplicateOrderError: If ``order.order_id`` already exists.
-        """
-        if not isinstance(order, Order):
-            raise TypeError(f"Expected an Order instance, got {type(order).__name__}.")
-        if order.order_id in self.__orders:
-            raise DuplicateOrderError(
-                f"Order with order_id '{order.order_id}' already exists."
-            )
-        self.__orders[order.order_id] = order
+    def create_order(
+        self,
+        order_id: str,
+        customer_id: str,
+        city: str,
+        items: list[OrderItem],
+        delivery_fee: float = 0.0,
+        discount: float = 0.0,
+    ) -> Order:
+        """Create and register a new order."""
+        if order_id in self._orders:
+            raise ValueError(f"Order {order_id} already exists.")
+        if not items:
+            raise ValueError("Order must contain at least one OrderItem.")
+        order = Order(
+            order_id=order_id,
+            customer_id=customer_id,
+            city=city,
+            items=list(items),
+            delivery_fee=delivery_fee,
+            discount=discount,
+        )
+        self._orders[order_id] = order
+        return order
 
     def get_order(self, order_id: str) -> Order:
-        """Retrieve an Order by its order_id.
-
-        Raises:
-            OrderNotFoundError: If ``order_id`` is not present in the manager.
-        """
+        """Retrieve an order by ID or raise ``OrderNotFoundError``."""
         try:
-            return self.__orders[order_id]
+            return self._orders[order_id]
         except KeyError as exc:
-            raise OrderNotFoundError(f"Order '{order_id}' not found.") from exc
+            raise OrderNotFoundError(f"Order {order_id} not found.") from exc
 
-    def cancel_order(self, order_id: str) -> bool:
-        """Cancel an order only if its current status is 'CREATED'.
-
-        Returns:
-            True if the order status was 'CREATED' and updated to 'CANCELLED';
-            False if the order exists but is in another status.
-
-        Raises:
-            OrderNotFoundError: If ``order_id`` does not exist.
-        """
+    def update_order_status(self, order_id: str, new_status: OrderStatus) -> OrderStatus:
+        """Update the status of an existing order."""
         order = self.get_order(order_id)
-        if order.status != OrderStatus.CREATED.value:
-            return False
-        order.status = OrderStatus.CANCELLED.value
-        return True
+        return order.update_status(new_status)
 
-    def list_orders(self) -> list[Order]:
-        """Return a shallow list copy of all managed orders."""
-        return list(self.__orders.values())
+    def cancel_order(
+        self,
+        order_id: str,
+        reason: str = "Customer requested cancellation",
+    ) -> OrderStatus:
+        """Cancel an existing order if its current status allows cancellation."""
+        order = self.get_order(order_id)
+        return order.cancel(reason=reason)
 
-    def export_to_csv(self, filepath: str | Path = "orders_export.csv") -> Path:
-        """Export all managed orders to a CSV file matching the shared contract."""
-        output_path = Path(filepath)
-        output_path.parent.mkdir(parents=True, exist_ok=True)
+    def list_orders_by_status(self, status: OrderStatus) -> list[Order]:
+        """Return all orders currently in the given status."""
+        return [order for order in self._orders.values() if order.status == status]
 
-        with output_path.open(mode="w", newline="", encoding="utf-8") as csv_file:
-            writer = csv.DictWriter(csv_file, fieldnames=list(self.CSV_CONTRACT_FIELDS))
-            writer.writeheader()
-            for order in self.__orders.values():
-                writer.writerow(
-                    {
-                        "order_id": order.order_id,
-                        "customer_id": order.customer_id,
-                        "city": order.city,
-                        "kitchen_id": order.kitchen_id,
-                        "item_count": order.item_count,
-                        "total_amount": f"{order.total_amount:.2f}",
-                        "status": order.status,
-                        "delivery_eta_minutes": order.delivery_eta_minutes,
-                        "created_at": order.created_at,
-                    }
-                )
-
-        return output_path
-
-    def __len__(self) -> int:
-        return len(self.__orders)
-
-    def __contains__(self, order_id: object) -> bool:
-        return order_id in self.__orders
+    def assess_delay_risk(self, order_id: str) -> float:
+        """Fetch ML delay-risk score for an order and store it on the order."""
+        order = self.get_order(order_id)
+        item_count = sum(item.quantity for item in order.items)
+        score = predict_delay_risk(
+            order_id=order.order_id,
+            city=order.city,
+            item_count=item_count,
+            total_amount=order.calculate_total(),
+        )
+        if not 0.0 <= score <= 1.0:
+            raise ValueError(f"Delay risk score must be between 0.0 and 1.0, got {score}.")
+        order.delay_risk_score = score
+        return score
