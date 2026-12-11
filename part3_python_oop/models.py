@@ -1,99 +1,96 @@
-"""Order and OrderItem dataclasses and state transition domain models."""
+"""Domain models and exceptions for BiteSpeed Hyperlocal order management."""
+
+from __future__ import annotations
 
 from dataclasses import dataclass, field
-
-ALLOWED_STATUSES: tuple[str, ...] = (
-    "CREATED",
-    "DISPATCHED",
-    "CANCELLED",
-    "DELIVERED",
-)
-
-VALID_TRANSITIONS: dict[str, frozenset[str]] = {
-    "CREATED": frozenset({"DISPATCHED", "CANCELLED"}),
-    "DISPATCHED": frozenset({"DELIVERED", "CANCELLED"}),
-    "CANCELLED": frozenset(),
-    "DELIVERED": frozenset(),
-}
+from datetime import datetime, timezone
+from enum import Enum
 
 
-@dataclass
+class OrderStatus(str, Enum):
+    """Lifecycle states for a BiteSpeed Hyperlocal delivery order."""
+
+    CREATED = "CREATED"
+    CONFIRMED = "CONFIRMED"
+    PREPARING = "PREPARING"
+    DISPATCHED = "DISPATCHED"
+    DELIVERED = "DELIVERED"
+    CANCELLED = "CANCELLED"
+
+
+class OrderNotFoundError(LookupError):
+    """Raised when an order ID cannot be found in the OrderManager."""
+
+
+class DuplicateOrderError(ValueError):
+    """Raised when attempting to add an order with an existing order_id."""
+
+
+@dataclass(frozen=True)
 class OrderItem:
-    """Represents a single line item within a BiteSpeed food delivery order."""
+    """Represents a single line item within a customer order."""
 
-    item_id: str
+    sku: str
     name: str
-    price: float
-    qty: int
+    quantity: int
+    unit_price: float
 
     def __post_init__(self) -> None:
-        if not isinstance(self.item_id, str) or not self.item_id.strip():
-            raise ValueError("item_id must be a non-empty string.")
-        if not isinstance(self.name, str) or not self.name.strip():
-            raise ValueError("name must be a non-empty string.")
-        if isinstance(self.price, bool) or not isinstance(self.price, (int, float)) or self.price < 0:
-            raise ValueError("price must be a non-negative number.")
-        if isinstance(self.qty, bool) or not isinstance(self.qty, int) or self.qty <= 0:
-            raise ValueError("qty must be a positive integer.")
-        self.price = float(self.price)
+        if not self.sku.strip():
+            raise ValueError("Item SKU must not be empty.")
+        if not self.name.strip():
+            raise ValueError("Item name must not be empty.")
+        if self.quantity <= 0:
+            raise ValueError("Item quantity must be positive.")
+        if self.unit_price < 0:
+            raise ValueError("Item unit_price cannot be negative.")
 
+    @property
     def subtotal(self) -> float:
-        """Return the line-item total (price * qty)."""
-        return round(self.price * self.qty, 2)
+        """Return total price for this line item."""
+        return round(self.quantity * self.unit_price, 2)
 
 
 @dataclass
 class Order:
-    """Represents a customer order with item management and validated state transitions."""
+    """Represents a hyperlocal dark-kitchen order composed of OrderItems."""
 
     order_id: str
     customer_id: str
+    city: str
+    kitchen_id: str
     items: list[OrderItem] = field(default_factory=list)
-    status: str = "CREATED"
+    status: str = OrderStatus.CREATED.value
+    delivery_eta_minutes: int = 30
+    total_amount: float | None = None
+    created_at: str = field(
+        default_factory=lambda: datetime.now(timezone.utc).isoformat()
+    )
 
     def __post_init__(self) -> None:
-        if not isinstance(self.order_id, str) or not self.order_id.strip():
-            raise ValueError("order_id must be a non-empty string.")
-        if not isinstance(self.customer_id, str) or not self.customer_id.strip():
-            raise ValueError("customer_id must be a non-empty string.")
-        if not isinstance(self.items, list) or not all(
-            isinstance(item, OrderItem) for item in self.items
-        ):
-            raise TypeError("items must be a list of OrderItem instances.")
-        if self.status not in ALLOWED_STATUSES:
+        if not self.order_id.strip():
+            raise ValueError("order_id must not be empty.")
+        if not self.customer_id.strip():
+            raise ValueError("customer_id must not be empty.")
+        if not self.city.strip():
+            raise ValueError("city must not be empty.")
+        if not self.kitchen_id.strip():
+            raise ValueError("kitchen_id must not be empty.")
+        if self.delivery_eta_minutes <= 0:
+            raise ValueError("delivery_eta_minutes must be positive.")
+
+        valid_statuses = {s.value for s in OrderStatus}
+        if self.status not in valid_statuses:
             raise ValueError(
-                f"Invalid status '{self.status}'. Allowed statuses: {ALLOWED_STATUSES}"
+                f"Invalid status '{self.status}'. Must be one of {sorted(valid_statuses)}."
             )
 
-    def __len__(self) -> int:
-        """Return the number of line items in the order."""
-        return len(self.items)
+        if self.total_amount is None:
+            self.total_amount = round(sum(item.subtotal for item in self.items), 2)
+        elif self.total_amount < 0:
+            raise ValueError("total_amount cannot be negative.")
 
-    def __str__(self) -> str:
-        """Return a human-readable summary of the order."""
-        return (
-            f"Order({self.order_id} | customer={self.customer_id} | "
-            f"status={self.status} | items={len(self)} | "
-            f"total=INR {self.calculate_total():.2f})"
-        )
-
-    def calculate_total(self) -> float:
-        """Sum price * qty across all items in the order."""
-        return round(sum(item.price * item.qty for item in self.items), 2)
-
-    def can_transition_to(self, new_status: str) -> bool:
-        """Return True if transitioning from the current status to new_status is valid."""
-        return new_status in VALID_TRANSITIONS.get(self.status, frozenset())
-
-    def transition_to(self, new_status: str) -> None:
-        """Validate and apply a status transition for this order."""
-        if new_status not in ALLOWED_STATUSES:
-            raise ValueError(
-                f"Invalid status '{new_status}'. Allowed statuses: {ALLOWED_STATUSES}"
-            )
-        if not self.can_transition_to(new_status):
-            raise ValueError(
-                f"Cannot transition order '{self.order_id}' "
-                f"from '{self.status}' to '{new_status}'."
-            )
-        self.status = new_status
+    @property
+    def item_count(self) -> int:
+        """Return total unit count across all items in the order."""
+        return sum(item.quantity for item in self.items)
