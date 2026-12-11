@@ -12,7 +12,9 @@ from typing import Dict, List, Tuple
 
 MODULE_DIR = Path(__file__).parent
 SCHEMA_PATH = MODULE_DIR / "schema.sql"
+QUERIES_PATH = MODULE_DIR / "queries.sql"
 SAMPLE_DATA_PATH = MODULE_DIR / "sample_orders.csv"
+FUNNEL_SUMMARY_PATH = MODULE_DIR / "funnel_summary.csv"
 
 _CITIES: Tuple[str, str] = ("Bengaluru", "Hyderabad")
 
@@ -48,25 +50,34 @@ def _build_order_events(
     prep_time_min: float,
     delivered_late: int,
 ) -> List[Tuple[str, str, str]]:
-    """Generate lifecycle funnel events for an order."""
+    """Generate lifecycle funnel events for an order with realistic drop-offs."""
     placed_at = datetime.fromisoformat(order_timestamp)
-    preparing_at = placed_at + timedelta(minutes=2)
+    assigned_at = placed_at + timedelta(minutes=2)
     picked_up_at = placed_at + timedelta(minutes=round(prep_time_min))
 
-    events = [
-        (order_id, "placed", placed_at.isoformat(sep=" ")),
-        (order_id, "preparing", preparing_at.isoformat(sep=" ")),
-        (order_id, "picked_up", picked_up_at.isoformat(sep=" ")),
-    ]
+    order_num = int("".join(ch for ch in order_id if ch.isdigit()) or 0)
+    events = [(order_id, "CREATED", placed_at.isoformat(sep=" "))]
+
+    # Simulate deterministic stage drop-offs on a small subset of orders
+    if order_num % 15 == 0:
+        return events
+
+    events.append((order_id, "ASSIGNED", assigned_at.isoformat(sep=" ")))
+    if order_num % 20 == 0:
+        return events
+
+    events.append((order_id, "PICKED_UP", picked_up_at.isoformat(sep=" ")))
+    if order_num % 25 == 0:
+        return events
 
     if delivered_late == 1:
         delayed_at = picked_up_at + timedelta(minutes=25)
         delivered_at = picked_up_at + timedelta(minutes=45)
-        events.append((order_id, "delayed", delayed_at.isoformat(sep=" ")))
-        events.append((order_id, "delivered", delivered_at.isoformat(sep=" ")))
+        events.append((order_id, "DELAYED", delayed_at.isoformat(sep=" ")))
+        events.append((order_id, "DELIVERED", delivered_at.isoformat(sep=" ")))
     else:
         delivered_at = picked_up_at + timedelta(minutes=15)
-        events.append((order_id, "delivered", delivered_at.isoformat(sep=" ")))
+        events.append((order_id, "DELIVERED", delivered_at.isoformat(sep=" ")))
 
     return events
 
@@ -173,8 +184,46 @@ def get_table_counts(conn: sqlite3.Connection) -> Dict[str, int]:
     return counts
 
 
+def run_retention_queries(
+    conn: sqlite3.Connection,
+    queries_path: Path = QUERIES_PATH,
+) -> List[List[sqlite3.Row]]:
+    """Execute SQL statements from queries.sql and return rows per statement."""
+    sql_text = queries_path.read_text(encoding="utf-8")
+    statements = [stmt.strip() for stmt in sql_text.split(";") if stmt.strip()]
+    results: List[List[sqlite3.Row]] = []
+    for stmt in statements:
+        rows = conn.execute(stmt).fetchall()
+        results.append(rows)
+    return results
+
+
+def export_funnel_summary(
+    conn: sqlite3.Connection,
+    queries_path: Path = QUERIES_PATH,
+    output_path: Path = FUNNEL_SUMMARY_PATH,
+) -> List[sqlite3.Row]:
+    """Run the funnel query and export summary metrics to funnel_summary.csv."""
+    query_results = run_retention_queries(conn, queries_path=queries_path)
+    funnel_rows = query_results[2] if len(query_results) > 2 else []
+
+    fieldnames = [
+        "stage",
+        "stage_count",
+        "conversion_from_created_pct",
+        "stage_dropoff_pct",
+    ]
+    with output_path.open("w", encoding="utf-8", newline="") as handle:
+        writer = csv.DictWriter(handle, fieldnames=fieldnames)
+        writer.writeheader()
+        for row in funnel_rows:
+            writer.writerow({key: row[key] for key in fieldnames})
+
+    return funnel_rows
+
+
 def main() -> None:
-    """Build the in-memory SQLite database and print a summary."""
+    """Build the in-memory SQLite database and print retention & funnel analytics."""
     conn = build_database()
     try:
         counts = get_table_counts(conn)
@@ -194,6 +243,35 @@ def main() -> None:
             """
         ).fetchone()["cnt"]
         print(f"  repeat_customers (>1 order): {repeat_customers}")
+
+        if QUERIES_PATH.exists():
+            query_results = run_retention_queries(conn)
+            order_rows = query_results[0] if len(query_results) > 0 else []
+            cohort_rows = query_results[1] if len(query_results) > 1 else []
+            print(f"\nRetention query rows: {len(order_rows)}")
+            for row in order_rows[:5]:
+                print(
+                    f"  {row['customer_id']} | rank={row['order_rank']} | "
+                    f"gap_days={row['days_since_prev_order']} | "
+                    f"cust_avg={row['customer_avg_gap_days']}"
+                )
+            print("\nCohort summary:")
+            for row in cohort_rows:
+                print(
+                    f"  cohort={row['cohort_month']} | "
+                    f"customers={row['cohort_customers']} | "
+                    f"repeat_orders={row['repeat_orders']} | "
+                    f"avg_repeat_gap_days={row['avg_repeat_gap_days']}"
+                )
+
+            funnel_rows = export_funnel_summary(conn)
+            print(f"\nFunnel summary (exported to {FUNNEL_SUMMARY_PATH.name}):")
+            for row in funnel_rows:
+                print(
+                    f"  {row['stage']}: count={row['stage_count']} | "
+                    f"conv={row['conversion_from_created_pct']}% | "
+                    f"dropoff={row['stage_dropoff_pct']}%"
+                )
     finally:
         conn.close()
 
