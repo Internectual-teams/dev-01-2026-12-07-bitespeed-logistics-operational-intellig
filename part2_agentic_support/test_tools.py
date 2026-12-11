@@ -4,9 +4,11 @@ import json
 from types import SimpleNamespace
 import unittest
 
+from part2_agentic_support import support_agent
 from part2_agentic_support.support_agent import (
     TOOL_DISPATCH_REGISTRY,
     dispatch_tool_call,
+    execute_support_query,
     process_tool_calls,
 )
 from part2_agentic_support.tools import (
@@ -225,6 +227,112 @@ class TestProcessToolCalls(unittest.TestCase):
 
         self.assertIsNone(results[4]["tool_name"])
         self.assertEqual(results[4]["result"]["status"], "error")
+
+
+class TestExecuteSupportQuery(unittest.TestCase):
+    def test_tracking_query_detection_and_response_schema(self) -> None:
+        res = execute_support_query("Where is my order BS-9021?")
+        self.assertEqual(res["status"], "success")
+        self.assertEqual(res["actions_taken"], ["track_order"])
+        self.assertIn("BS-9021", res["response"])
+        self.assertIsInstance(res["execution_time_ms"], float)
+        self.assertGreaterEqual(res["execution_time_ms"], 0.0)
+        json.dumps(res)
+
+    def test_refund_query_detection_and_calculation(self) -> None:
+        res_full = execute_support_query(
+            "My order of Rs 600 was delayed by 75 minutes, please calculate refund."
+        )
+        self.assertEqual(res_full["status"], "success")
+        self.assertEqual(res_full["actions_taken"], ["calculate_refund"])
+        self.assertIn("100%", res_full["response"])
+        self.assertIn("600.00", res_full["response"])
+        self.assertGreaterEqual(res_full["execution_time_ms"], 0.0)
+
+        res_half = execute_support_query(
+            "I want a refund for order amount 400 delayed 45 mins."
+        )
+        self.assertEqual(res_half["actions_taken"], ["calculate_refund"])
+        self.assertIn("50%", res_half["response"])
+        self.assertIn("200.00", res_half["response"])
+
+        res_none = execute_support_query(
+            "Can I get a refund on Rs 300 if it was delayed 20 minutes?"
+        )
+        self.assertEqual(res_none["actions_taken"], ["calculate_refund"])
+        self.assertIn("No refund applicable", res_none["response"])
+
+    def test_combined_tracking_and_refund_query(self) -> None:
+        res = execute_support_query(
+            "Track order ORD-555 and calculate refund for Rs 500 delayed 65 minutes."
+        )
+        self.assertEqual(res["status"], "success")
+        self.assertEqual(res["actions_taken"], ["track_order", "calculate_refund"])
+        self.assertIn("ORD-555", res["response"])
+        self.assertIn("500.00", res["response"])
+
+    def test_no_tool_needed_query(self) -> None:
+        res = execute_support_query("Hello, what are your customer support hours?")
+        self.assertEqual(res["status"], "success")
+        self.assertEqual(res["actions_taken"], [])
+        self.assertIsInstance(res["response"], str)
+        self.assertGreaterEqual(res["execution_time_ms"], 0.0)
+
+    def test_workspace_ask_helper_integration_and_schemas(self) -> None:
+        captured = {}
+
+        def mock_ask(prompt: str, system: str = "", json: bool = False) -> dict:
+            captured["prompt"] = prompt
+            captured["system"] = system
+            captured["json"] = json
+            return {
+                "calls": [
+                    {"name": "track_order", "args": {"order_id": "BS-777"}}
+                ]
+            }
+
+        res = execute_support_query("Check my delivery", ask_fn=mock_ask)
+        self.assertTrue(captured["json"])
+        self.assertIn("track_order", captured["system"])
+        self.assertIn("calculate_refund", captured["system"])
+        self.assertEqual(res["status"], "success")
+        self.assertEqual(res["actions_taken"], ["track_order"])
+        self.assertIn("BS-777", res["response"])
+
+    def test_workspace_ask_json_string_and_fallback_on_error(self) -> None:
+        def json_str_ask(prompt: str) -> str:
+            return json.dumps(
+                {
+                    "tool_name": "calculate_refund",
+                    "tool_args": {"order_amount": 800, "delay_minutes": 50},
+                }
+            )
+
+        res = execute_support_query("Anything", ask_fn=json_str_ask)
+        self.assertEqual(res["status"], "success")
+        self.assertEqual(res["actions_taken"], ["calculate_refund"])
+        self.assertIn("400.00", res["response"])
+
+        def failing_ask(*args, **kwargs):
+            raise RuntimeError("API key unavailable")
+
+        original_ask = support_agent.ask
+        support_agent.ask = failing_ask
+        try:
+            fallback_res = execute_support_query("Where is order BS-404?")
+            self.assertEqual(fallback_res["status"], "success")
+            self.assertEqual(fallback_res["actions_taken"], ["track_order"])
+            self.assertIn("BS-404", fallback_res["response"])
+        finally:
+            support_agent.ask = original_ask
+
+    def test_blank_query_returns_error_payload(self) -> None:
+        for bad_query in ("", "   ", None):
+            res = execute_support_query(bad_query)  # type: ignore[arg-type]
+            self.assertEqual(res["status"], "error")
+            self.assertEqual(res["actions_taken"], [])
+            self.assertIn("response", res)
+            self.assertIn("execution_time_ms", res)
 
 
 if __name__ == "__main__":

@@ -3,6 +3,7 @@
 from part2_agentic_support.support_agent import (
     TOOL_DISPATCH_REGISTRY,
     dispatch_tool_call,
+    execute_support_query,
     process_tool_calls,
 )
 from part2_agentic_support.tools import (
@@ -25,6 +26,7 @@ __all__ = [
     "TOOL_REGISTRY",
     "TOOL_DISPATCH_REGISTRY",
     "dispatch_tool_call",
+    "execute_support_query",
     "process_tool_calls",
 ]
 
