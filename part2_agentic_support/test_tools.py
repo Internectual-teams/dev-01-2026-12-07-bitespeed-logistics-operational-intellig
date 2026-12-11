@@ -1,8 +1,14 @@
-"""Unit tests for part2_agentic_support.tools (AAI-0002-W3-01)."""
+"""Unit tests for part2_agentic_support.tools and support_agent."""
 
 import json
+from types import SimpleNamespace
 import unittest
 
+from part2_agentic_support.support_agent import (
+    TOOL_DISPATCH_REGISTRY,
+    dispatch_tool_call,
+    process_tool_calls,
+)
 from part2_agentic_support.tools import (
     GEMINI_TOOLS,
     TOOL_REGISTRY,
@@ -99,7 +105,6 @@ class TestToolSchemas(unittest.TestCase):
             for req in params["required"]:
                 self.assertIn(req, params["properties"])
 
-            # Ensure JSON serializability
             json.dumps(schema)
 
     def test_track_order_schema_fields(self) -> None:
@@ -123,6 +128,103 @@ class TestToolSchemas(unittest.TestCase):
         self.assertEqual(GEMINI_TOOLS, [{"function_declarations": TOOL_SCHEMAS}])
         self.assertIs(TOOL_REGISTRY["track_order"], track_order)
         self.assertIs(TOOL_REGISTRY["calculate_refund"], calculate_refund)
+        self.assertIs(TOOL_DISPATCH_REGISTRY["track_order"], track_order)
+        self.assertIs(TOOL_DISPATCH_REGISTRY["calculate_refund"], calculate_refund)
+
+
+class TestDispatchToolCall(unittest.TestCase):
+    def test_dispatch_track_order_success(self) -> None:
+        result = dispatch_tool_call("track_order", {"order_id": "BS-9021"})
+        self.assertEqual(result["order_id"], "BS-9021")
+        self.assertIn("status", result)
+        self.assertIn("location", result)
+        self.assertIn("eta_minutes", result)
+
+    def test_dispatch_calculate_refund_success_branches(self) -> None:
+        no_refund = dispatch_tool_call(
+            "calculate_refund", {"order_amount": 300.0, "delay_minutes": 20}
+        )
+        self.assertEqual(no_refund["refund_percentage"], 0)
+        self.assertEqual(no_refund["refund_amount"], 0.0)
+
+        half_refund = dispatch_tool_call(
+            "calculate_refund", {"order_amount": 300.0, "delay_minutes": 45}
+        )
+        self.assertEqual(half_refund["refund_percentage"], 50)
+        self.assertEqual(half_refund["refund_amount"], 150.0)
+
+        full_refund = dispatch_tool_call(
+            "calculate_refund", {"order_amount": 300.0, "delay_minutes": 75}
+        )
+        self.assertEqual(full_refund["refund_percentage"], 100)
+        self.assertEqual(full_refund["refund_amount"], 300.0)
+
+    def test_dispatch_unknown_tool_returns_structured_error(self) -> None:
+        for bad_name in ("cancel_order", "", None, 42):
+            result = dispatch_tool_call(bad_name, {})  # type: ignore[arg-type]
+            self.assertEqual(result["status"], "error")
+            self.assertEqual(result["tool_name"], bad_name)
+            self.assertIn("error", result)
+            self.assertIn("Unknown tool", result["error"])
+
+    def test_dispatch_non_dict_args_returns_structured_error(self) -> None:
+        result = dispatch_tool_call("track_order", ["ORD-1"])  # type: ignore[arg-type]
+        self.assertEqual(result["status"], "error")
+        self.assertEqual(result["tool_name"], "track_order")
+        self.assertIn("dictionary", result["error"])
+
+    def test_dispatch_invalid_tool_args_values_returns_structured_error(self) -> None:
+        bad_id_res = dispatch_tool_call("track_order", {"order_id": "   "})
+        self.assertEqual(bad_id_res["status"], "error")
+        self.assertIn("non-empty", bad_id_res["error"])
+
+        bad_amount_res = dispatch_tool_call(
+            "calculate_refund", {"order_amount": -50.0, "delay_minutes": 40}
+        )
+        self.assertEqual(bad_amount_res["status"], "error")
+        self.assertIn("negative", bad_amount_res["error"])
+
+    def test_dispatch_missing_or_unexpected_kwargs_returns_structured_error(self) -> None:
+        missing_res = dispatch_tool_call("track_order", {})
+        self.assertEqual(missing_res["status"], "error")
+        self.assertIn("error", missing_res)
+
+        extra_res = dispatch_tool_call(
+            "calculate_refund", {"order_amount": 100.0, "delay_minutes": 40, "extra": 1}
+        )
+        self.assertEqual(extra_res["status"], "error")
+        self.assertIn("error", extra_res)
+
+
+class TestProcessToolCalls(unittest.TestCase):
+    def test_process_dict_and_object_and_malformed_calls(self) -> None:
+        calls = [
+            {"name": "track_order", "args": {"order_id": "BS-101"}},
+            SimpleNamespace(
+                name="calculate_refund",
+                args={"order_amount": 200.0, "delay_minutes": 65},
+            ),
+            SimpleNamespace(name="track_order", args=None),
+            {"name": "nonexistent_tool", "args": {}},
+            "invalid_payload",
+        ]
+        results = process_tool_calls(calls)
+        self.assertEqual(len(results), 5)
+
+        self.assertEqual(results[0]["tool_name"], "track_order")
+        self.assertEqual(results[0]["result"]["order_id"], "BS-101")
+
+        self.assertEqual(results[1]["tool_name"], "calculate_refund")
+        self.assertEqual(results[1]["result"]["refund_amount"], 200.0)
+
+        self.assertEqual(results[2]["tool_name"], "track_order")
+        self.assertEqual(results[2]["result"]["status"], "error")
+
+        self.assertEqual(results[3]["tool_name"], "nonexistent_tool")
+        self.assertEqual(results[3]["result"]["status"], "error")
+
+        self.assertIsNone(results[4]["tool_name"])
+        self.assertEqual(results[4]["result"]["status"], "error")
 
 
 if __name__ == "__main__":
