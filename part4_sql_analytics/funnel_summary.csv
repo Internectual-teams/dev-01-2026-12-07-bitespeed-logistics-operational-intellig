@@ -1,0 +1,5 @@
+stage,stage_count,conversion_from_created_pct,stage_dropoff_pct
+CREATED,45,100.0,0.0
+ASSIGNED,42,93.33,6.67
+PICKED_UP,40,88.89,4.76
+DELIVERED,39,86.67,2.5

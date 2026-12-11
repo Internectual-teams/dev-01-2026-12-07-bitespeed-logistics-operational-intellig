@@ -1,5 +1,6 @@
 
 from pathlib import Path
+import math
 
 import joblib
 import pandas as pd
@@ -31,29 +32,151 @@ from part1_ml_delay.data_prep import prepare_data
 MODEL_PATH = Path(__file__).parent / "delay_model.pkl"
 
 
-def evaluate_model(model, X_test, y_test):
+def evaluate_model(name, model, X_test, y_test):
 
     y_pred = model.predict(X_test)
     y_prob = model.predict_proba(X_test)[:, 1]
 
+    # Minority-class metrics (delayed = 1)
+    precision = precision_score(
+        y_test, y_pred,
+        pos_label=1,
+        zero_division=0
+    )
+
+    recall = recall_score(
+        y_test, y_pred,
+        pos_label=1,
+        zero_division=0
+    )
+
+    f1 = f1_score(
+        y_test, y_pred,
+        pos_label=1,
+        zero_division=0
+    )
+
+    accuracy = accuracy_score(y_test, y_pred)
+    roc_auc = roc_auc_score(y_test, y_prob)
+
+    # Generate 2x2 confusion matrix
+    cm = confusion_matrix(
+        y_test, y_pred,
+        labels=[0, 1]
+    )
+
+    tn, fp, fn, tp = cm.ravel()
+
+    # Manually calculate F1-score
+    if precision + recall > 0:
+        manual_f1 = (
+            2 * precision * recall
+        ) / (precision + recall)
+    else:
+        manual_f1 = 0.0
+
+    # Verify F1 calculation
+    assert math.isclose(
+        f1,
+        manual_f1,
+        rel_tol=1e-9,
+        abs_tol=1e-9
+    ), "F1-score calculation mismatch"
+
+    assert 0 <= f1 <= 1, "Invalid F1-score"
+
+    assert cm.shape == (2, 2), (
+        "Confusion matrix must be 2x2"
+    )
+
+    assert cm.sum() == len(y_test), (
+        "Confusion matrix sample count mismatch"
+    )
+
+    # Structured evaluation report
+    print("\n" + "=" * 60)
+    print(f"MODEL: {name}")
+    print("=" * 60)
+
+    print("\nOverall Performance:")
+    print(f"Accuracy : {accuracy:.4f}")
+    print(f"ROC-AUC  : {roc_auc:.4f}")
+
+    print("\nMinority Class Performance (Delayed = 1)")
+    print(f"Precision : {precision:.4f}")
+    print(f"Recall    : {recall:.4f}")
+    print(f"F1-score  : {f1:.4f}")
+    print(f"Manual F1 : {manual_f1:.4f}")
+
+    print("\nConfusion Matrix:")
+    print(cm)
+
+    print("\nConfusion Matrix Analysis:")
+    print(f"True Negatives  : {tn}")
+    print(f"False Positives : {fp}")
+    print(f"False Negatives : {fn}")
+    print(f"True Positives  : {tp}")
+
+    print("\nClassification Report:")
+
+    print(classification_report(
+        y_test,
+        y_pred,
+        labels=[0, 1],
+        target_names=[
+            "On-time (Majority)",
+            "Delayed (Minority)"
+        ],
+        zero_division=0
+    ))
+
+    # Business-level minority-class analysis
+    actual_delays = tp + fn
+    predicted_delays = tp + fp
+
+    print("\nMinority Class Analysis:")
+    print(f"Actual delayed orders: {actual_delays}")
+    print(f"Predicted delayed orders: {predicted_delays}")
+    print(f"Correctly detected delays: {tp}")
+    print(f"Missed delayed orders: {fn}")
+    print(f"False delay alerts: {fp}")
+    print(f"Delay detection rate: {recall:.2%}")
+
+    if fn > 0:
+        print(
+            "Observation: The model missed some "
+            "actual delayed deliveries."
+        )
+    else:
+        print(
+            "Observation: All actual delayed "
+            "deliveries were detected."
+        )
+
+    if fp > 0:
+        print(
+            "Observation: The model generated "
+            "unnecessary delay alerts."
+        )
+
+    print("\nF1-score assertion: PASSED")
+
     return {
-        "Accuracy": accuracy_score(y_test, y_pred),
-        "Precision": precision_score(
-            y_test, y_pred, zero_division=0
-        ),
-        "Recall": recall_score(
-            y_test, y_pred, zero_division=0
-        ),
-        "F1-score": f1_score(
-            y_test, y_pred, zero_division=0
-        ),
-        "ROC-AUC": roc_auc_score(y_test, y_prob)
+        "Accuracy": accuracy,
+        "Precision": precision,
+        "Recall": recall,
+        "F1-score": f1,
+        "ROC-AUC": roc_auc,
+        "TN": tn,
+        "FP": fp,
+        "FN": fn,
+        "TP": tp
     }
 
 
 def train_models():
 
-    # Load preprocessed data from W4-01
+    # Load cleaned dataset
     X, y = prepare_data()
 
     # Stratified train-test split
@@ -74,7 +197,7 @@ def train_models():
     print("\nTesting class distribution:")
     print(y_test.value_counts())
 
-    # Define baseline classifiers
+    # Define classifiers
     models = {
         "Logistic Regression": Pipeline([
             ("scaler", StandardScaler()),
@@ -106,9 +229,7 @@ def train_models():
 
     for name, model in models.items():
 
-        print(f"\nTraining {name}...")
-
-        # Model selection using training data only
+        # Cross-validation using training data
         cv_scores = cross_val_score(
             model,
             X_train,
@@ -119,12 +240,12 @@ def train_models():
 
         mean_cv_f1 = cv_scores.mean()
 
-        # Train model on complete training set
+        # Train classifier
         model.fit(X_train, y_train)
 
-        # Evaluate on held-out test data
+        # Evaluate classifier
         metrics = evaluate_model(
-            model, X_test, y_test
+            name, model, X_test, y_test
         )
 
         results.append({
@@ -132,20 +253,6 @@ def train_models():
             "CV F1": mean_cv_f1,
             **metrics
         })
-
-        print("\nClassification report:")
-        print(classification_report(
-            y_test,
-            model.predict(X_test),
-            zero_division=0
-        ))
-
-        print("Confusion matrix:")
-        print(confusion_matrix(
-            y_test,
-            model.predict(X_test),
-            labels=[0, 1]
-        ))
 
         # Select best model using CV F1
         if mean_cv_f1 > best_score:
@@ -155,15 +262,52 @@ def train_models():
 
     results_df = pd.DataFrame(results)
 
-    print("\nModel comparison:")
+    # Compare both classifiers
+    print("\n" + "=" * 60)
+    print("CLASSIFIER COMPARISON REPORT")
+    print("=" * 60)
+
     print(results_df.round(4).to_string(index=False))
 
-    # Save best trained model
+    print("\nMinority Class Comparison (Delayed = 1):")
+
+    print(results_df[[
+        "Model",
+        "Precision",
+        "Recall",
+        "F1-score",
+        "FN",
+        "FP"
+    ]].round(4).to_string(index=False))
+
+    # Majority-class baseline
+    baseline_accuracy = (y_test == 0).mean()
+
+    print("\nMajority Class Baseline:")
+    print(f"Accuracy: {baseline_accuracy:.2%}")
+    print("Delayed class recall: 0.00")
+    print("Delayed class F1-score: 0.00")
+
+    # Identify highest test F1 for reporting only
+    best_test_f1 = results_df["F1-score"].max()
+
+    best_test_models = results_df.loc[
+        results_df["F1-score"] == best_test_f1,
+        "Model"
+    ].tolist()
+
+    print("\nHighest minority-class test F1:")
+    print(", ".join(best_test_models))
+    print(f"Test F1-score: {best_test_f1:.4f}")
+
+    # Save model selected using cross-validation
     joblib.dump(best_model, MODEL_PATH)
 
-    print(f"\nBest model: {best_name}")
+    print("\nSelected Model:", best_name)
     print(f"Best CV F1-score: {best_score:.4f}")
     print(f"Model saved to: {MODEL_PATH}")
+
+    print("\nAll evaluation assertions passed.")
 
     return best_model, results_df
 
