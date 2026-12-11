@@ -1,15 +1,20 @@
-"""AAI-0002-W3-02: Implement Tool Execution Dispatch Loop"""
+"""PY-0002-W3-04: Integrate Team Subsystems and Setup Local Execution.
 
-# AI calls use YOUR free Gemini key: click "AI key" in the toolbar once to connect it.
-# Never paste the key into this file.
-import csv
-from ai import ask
+Root entry point importing and exercising interfaces from Parts 1, 2, 3, and 4
+for the BiteSpeed Logistics - Operational Intelligence System.
+"""
 
-tickets = list(csv.DictReader(open("datasets/support_tickets.csv")))[:3]
-for t in tickets:
-    result = ask(
-        f"Classify this support message into Billing, Delivery, Product, Account or Technical: {t['customer_message']}",
-        system="Reply as JSON with keys category and reason.",
-        json=True,
-    )
-    print(t["ticket_id"], result)
+from part1_ml_delay.predict_service import predict_delay_risk
+from part2_agentic_support import dispatch_tool_call, process_tool_calls
+from part3_python_oop.engine import OrderManager, run_end_to_end_demo
+from part4_sql_analytics import build_database, run_sql_analytics
+
+
+def main() -> None:
+    """Verify subsystem interfaces and execute the end-to-end integration demo."""
+    _ = (predict_delay_risk, dispatch_tool_call, process_tool_calls, OrderManager, build_database, run_sql_analytics)
+    run_end_to_end_demo(verbose=True)
+
+
+if __name__ == "__main__":
+    main()
