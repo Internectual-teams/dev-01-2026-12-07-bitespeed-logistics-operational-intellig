@@ -1,6 +1,10 @@
 """Unit tests for part2_agentic_support.tools and support_agent."""
 
 import json
+import logging
+import os
+import re
+import tempfile
 from types import SimpleNamespace
 import unittest
 
@@ -333,6 +337,122 @@ class TestExecuteSupportQuery(unittest.TestCase):
             self.assertEqual(res["actions_taken"], [])
             self.assertIn("response", res)
             self.assertIn("execution_time_ms", res)
+
+
+class TestResilientErrorHandlingAndLogging(unittest.TestCase):
+    def setUp(self) -> None:
+        self._orig_log_file = support_agent.LOG_FILE
+        self._temp_dir = tempfile.TemporaryDirectory()
+        support_agent.LOG_FILE = os.path.join(self._temp_dir.name, "support_agent.log")
+
+    def tearDown(self) -> None:
+        logger = logging.getLogger("part2_agentic_support.support_agent")
+        for handler in list(logger.handlers):
+            logger.removeHandler(handler)
+            handler.close()
+        support_agent.LOG_FILE = self._orig_log_file
+        self._temp_dir.cleanup()
+
+    def test_default_log_filename_is_support_agent_log(self) -> None:
+        self.assertEqual(self._orig_log_file, "support_agent.log")
+
+    def test_missing_keys_in_llm_payload_trigger_fallback_without_crash(self) -> None:
+        malformed_payloads = [
+            lambda q: "not valid json {{{",
+            lambda q: {},
+            lambda q: {"calls": [{}]},
+            lambda q: {"function_call": {}},
+            lambda q: {"calls": "invalid_type"},
+            lambda q: {"name": "track_order"},
+            lambda q: {"name": "track_order", "args": {"wrong_key": "x"}},
+        ]
+        for bad_ask in malformed_payloads:
+            res = execute_support_query("Where is my order BS-8821?", ask_fn=bad_ask)
+            self.assertEqual(res["status"], "success")
+            self.assertEqual(res["actions_taken"], ["track_order"])
+            self.assertIn("BS-8821", res["response"])
+
+    def test_invalid_refund_param_types_recover_via_fallback(self) -> None:
+        def bad_refund_args(q: str) -> dict:
+            return {
+                "name": "calculate_refund",
+                "args": {"order_amount": "five hundred", "delay_minutes": None},
+            }
+
+        res = execute_support_query(
+            "Refund for Rs 700 delayed by 70 minutes", ask_fn=bad_refund_args
+        )
+        self.assertEqual(res["status"], "success")
+        self.assertEqual(res["actions_taken"], ["calculate_refund"])
+        self.assertIn("700.00", res["response"])
+        self.assertIn("100%", res["response"])
+
+    def test_fenced_json_from_llm_parses_cleanly(self) -> None:
+        def fenced_ask(q: str) -> str:
+            return '```json\n{"calls": [{"name": "track_order", "args": {"order_id": "BS-300"}}]}\n```'
+
+        res = execute_support_query("Track my order", ask_fn=fenced_ask)
+        self.assertEqual(res["status"], "success")
+        self.assertEqual(res["actions_taken"], ["track_order"])
+        self.assertIn("BS-300", res["response"])
+
+    def test_readable_failure_message_when_tools_fail(self) -> None:
+        res_unknown = execute_support_query(
+            "Help me",
+            ask_fn=lambda q: {"name": "cancel_order", "args": {}},
+        )
+        self.assertEqual(res_unknown["status"], "error")
+        self.assertIn("Sorry, I couldn't complete", res_unknown["response"])
+
+        res_negative = execute_support_query(
+            "Refund Rs -200 delayed 45 minutes",
+            ask_fn=lambda q: {
+                "name": "calculate_refund",
+                "args": {"order_amount": -200.0, "delay_minutes": 45},
+            },
+        )
+        self.assertEqual(res_negative["status"], "error")
+        self.assertIn("couldn't calculate your refund", res_negative["response"])
+
+        # Simulate unexpected runtime failure inside a registered tool
+        orig_fn = support_agent.TOOL_DISPATCH_REGISTRY["track_order"]
+        support_agent.TOOL_DISPATCH_REGISTRY["track_order"] = lambda **kw: (_ for _ in ()).throw(
+            RuntimeError("DB timeout")
+        )
+        try:
+            res_runtime = execute_support_query("Where is order BS-999?")
+            self.assertEqual(res_runtime["status"], "error")
+            self.assertIn("couldn't track your order", res_runtime["response"])
+        finally:
+            support_agent.TOOL_DISPATCH_REGISTRY["track_order"] = orig_fn
+
+    def test_error_diagnostics_written_to_log_with_timestamp(self) -> None:
+        execute_support_query("Where is order BS-123?", ask_fn=lambda q: "{broken json")
+        dispatch_tool_call("missing_tool", {})
+
+        self.assertTrue(os.path.exists(support_agent.LOG_FILE))
+        with open(support_agent.LOG_FILE, "r", encoding="utf-8") as fh:
+            content = fh.read()
+
+        self.assertIn("[ERROR]", content)
+        self.assertIn("Failed to parse JSON", content)
+        self.assertIn("Unknown tool 'missing_tool'", content)
+        self.assertRegex(content, r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} \[ERROR\]")
+
+    def test_workspace_ask_retries_transient_error_and_recovers(self) -> None:
+        attempts = {"count": 0}
+
+        def flaky_ask(prompt: str, system: str = "", json: bool = False) -> dict:
+            attempts["count"] += 1
+            if attempts["count"] == 1:
+                raise RuntimeError("Gemini error 503: UNAVAILABLE")
+            return {"calls": [{"name": "track_order", "args": {"order_id": "BS-503"}}]}
+
+        res = execute_support_query("Track order", ask_fn=flaky_ask)
+        self.assertEqual(attempts["count"], 2)
+        self.assertEqual(res["status"], "success")
+        self.assertEqual(res["actions_taken"], ["track_order"])
+        self.assertIn("BS-503", res["response"])
 
 
 if __name__ == "__main__":
