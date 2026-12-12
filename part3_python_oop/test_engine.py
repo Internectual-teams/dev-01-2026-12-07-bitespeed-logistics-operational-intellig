@@ -225,3 +225,16 @@ def test_order_manager_assess_delay_risk_handles_api_failure(
 
     mock_predict.assert_called_once()
     assert order_manager.get_order("ORD-1001").delay_risk_score is None
+
+
+def test_end_to_end_integration_demo_and_root_main() -> None:
+    """Verify Parts 1, 2, 3, and 4 execute together end-to-end with zero errors."""
+    import main as root_main
+    from part3_python_oop.engine import run_end_to_end_demo
+
+    result = run_end_to_end_demo(verbose=False)
+    assert len(result["orders"]) == 2
+    assert "cohort_summary" in result["analytics"]
+    assert "funnel_summary" in result["analytics"]
+
+    root_main.main()

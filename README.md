@@ -1,94 +1,96 @@
-# BiteSpeed Logistics - Operational Intelligence System
+# BiteSpeed Logistics — Operational Intelligence System (`PY-0002-W3-04`)
 
-**Team-Epsilon** · Internectual Project Team · Sprint 2026-12-07 to 2026-12-13
+> **Team:** Team-Epsilon · **Role:** Python Development (Core Order Engine & Integration) · **Developer:** Jeswanth Kumar  
+> **Ticket:** `PY-0002-W3-04` — Integrate Team Subsystems and Setup Local Execution
 
-## Client: BiteSpeed Hyperlocal
+BiteSpeed Hyperlocal is an Indian dark-kitchen food delivery startup operating across **Bengaluru** and **Hyderabad**. This repository integrates all four team subsystems into a single runnable end-to-end operational pipeline:
 
-BiteSpeed Hyperlocal is an Indian dark-kitchen food delivery startup operating across Bengaluru and Hyderabad. The company faces high operational costs caused by delayed deliveries, uncoordinated customer support routing, messy order object management, and a lack of deep SQL visibility into repeat customer retention. BiteSpeed needs an integrated software solution combining predictive ML delay scoring, an agentic support tool loop, a robust OOP core order engine, and advanced SQL analytical reporting.
+1. **Part 1 (`part1_ml_delay`)** — Predictive ML delay risk scoring (`predict_delay_risk`).
+2. **Part 2 (`part2_agentic_support`)** — Agentic customer support tool loop (`dispatch_tool_call`, `process_tool_calls`, `track_order`, `calculate_refund`).
+3. **Part 3 (`part3_python_oop`)** — Core OOP Order Engine (`Order`, `OrderItem`, `OrderManager`, `OrderStatus`) & end-to-end integration (`part3_python_oop/engine.py`).
+4. **Part 4 (`part4_sql_analytics`)** — SQLite-backed SQL retention & conversion funnel analytics (`build_database`, `run_sql_analytics`).
 
-**Sprint goal:** Build an integrated operational platform to predict delivery delay risks, automate support resolution via agent tools, manage orders using structured Python OOP, and run SQL customer retention analytics.
+---
 
-## Team and parts
+## Folder Architecture Diagram
 
-- **Ajithkumar**: AI & Machine Learning (Delay Risk Prediction)
-
-- **Chaithanya Kumar Mandula**: Agentic AI Development (Support Execution Agent)
-
-- **Divi Venkata Jeswanth Kumar **: Python Development (Core Order Engine & Integration) (integration owner this week)
-
-- **Vignesh Aadepu**: Data Analytics (SQL Retention & Funnel Analytics)
-
-## Contract between the parts
-
-### Repository Structure
 ```text
-bitespeed-system/
-├── part1_ml_delay/
-│   ├── sample_delivery_data.csv
-│   ├── train_model.py
-│   └── predict_service.py
-├── part2_agentic_support/
-│   ├── tools.py
-│   └── support_agent.py
-├── part3_python_oop/
-│   ├── models.py
-│   ├── engine.py
-│   └── test_engine.py
-├── part4_sql_analytics/
-│   ├── schema.sql
-│   ├── queries.sql
-│   └── analytics_runner.py
-└── README.md
+dev-01-2026-12-07-bitespeed-logistics-operational-intellig/
+├── main.py                          # Root unified entry point (imports & runs Parts 1-4)
+├── pyproject.toml                   # Project metadata & dependencies (Python >= 3.12)
+├── README.md                        # Architecture, setup, and execution guide
+├── part1_ml_delay/                  # Part 1: Predictive ML Delay Scoring
+│   ├── predict_service.py           # predict_delay_risk() + fallback_prediction()
+│   ├── delay_model.pkl              # Trained scikit-learn pipeline
+│   ├── train_model.py / data_prep.py
+│   └── test_data_prep.py / test_predict_service.py
+├── part2_agentic_support/           # Part 2: Agentic Customer Support Tools
+│   ├── __init__.py                  # Exports tools & dispatcher functions
+│   ├── tools.py                     # track_order, calculate_refund, Gemini schemas
+│   ├── support_agent.py             # dispatch_tool_call, process_tool_calls
+│   └── test_tools.py                # Unit tests for tools & dispatcher
+├── part3_python_oop/                # Part 3: Core OOP Order Engine & Integration
+│   ├── __init__.py                  # Exports Order, OrderItem, OrderManager, OrderStatus
+│   ├── engine.py                    # Core OOP engine + run_end_to_end_demo()
+│   └── test_engine.py               # Unit & E2E integration tests
+└── part4_sql_analytics/             # Part 4: SQL Retention & Funnel Analytics
+    ├── __init__.py                  # Exports build_database, run_sql_analytics
+    ├── schema.sql / queries.sql     # SQLite DDL & cohort/funnel SQL queries
+    ├── analytics_runner.py          # Database loader & KPI report runner
+    └── test_analytics.py            # SQL schema, loader & query tests
 ```
 
-### Interfaces & Contracts
-#### 1. ML Delay Service (`part1_ml_delay`)
-- **Function**: `predict_delay_risk(distance_km: float, driver_rating: float, order_prep_time_min: float, peak_hour_flag: int) -> dict`
-- **Response JSON**:
-```json
-{
-  "high_delay_risk": 1,
-  "delay_probability": 0.82
-}
+---
+
+## System Integration Flow
+
+```text
+[Order Created (Part 3: OrderManager)]
+        │
+        ▼
+[Part 1: predict_delay_risk] ──► high_delay_risk (0/1) & delay_probability
+        │
+        ▼
+[Part 2: process_tool_calls] ──► track_order + calculate_refund (if high risk)
+        │
+        ▼
+[Part 4: build_database + run_sql_analytics] ──► Cohort Retention & Funnel KPIs
 ```
 
-#### 2. Agentic AI Support (`part2_agentic_support`)
-- **Function**: `execute_support_query(query: string) -> dict`
-- **Tool Schemas**: `track_order(order_id: str)`, `calculate_refund(order_amount: float, delay_minutes: int)`
-- **Output JSON**:
-```json
-{
-  "status": "success",
-  "actions_taken": ["track_order"],
-  "response": "Order BS-9021 is currently delayed by 25 mins."
-}
+---
+
+## Local Setup & Execution Steps
+
+### Prerequisites
+- **Python 3.12+**
+- Dependencies from `pyproject.toml`: `joblib`, `numpy`, `pandas`, `scikit-learn` (or `uv sync`).
+
+### 1. Install Dependencies
+```bash
+pip install joblib numpy pandas scikit-learn pytest
+```
+*(Or with `uv`: `uv sync`)*
+
+### 2. Run the Root Entry Point
+```bash
+python main.py
 ```
 
-#### 3. Core Python OOP Engine (`part3_python_oop`)
-- **Dataclasses**: `Order(order_id: str, customer_id: str, item_total: float, status: str)`
-- **Interface**: `OrderManager.process_cancellation(order_id: str) -> bool`
+### 3. Run the Part 3 End-to-End Integration Demo Directly
+```bash
+python -m part3_python_oop.engine
+```
 
-#### 4. Shared Files Table
-| File | Produced by | Used by | Ready by | Sample copy each consumer starts with |
-| --- | --- | --- | --- | --- |
-| `orders_export.csv` | Part 3 (Divi) | Part 1 (Ajithkumar), Part 4 (Vignesh) | Day 2 | `part1_ml_delay/sample_delivery_data.csv` and `part4_sql_analytics/sample_orders.csv` created locally on Day 1 with columns: `order_id,customer_id,distance_km,driver_rating,order_prep_time_min,peak_hour_flag,order_amount,delivered_late,order_timestamp` |
+### 4. Run All Tests
+```bash
+python -m pytest -v
+```
 
-### How to Run
-- Each part runs independently using `python part_name/main_script.py` with mock/sample data.
-- Integration runs via `python part3_python_oop/engine.py` connecting the modules in memory.
+---
 
-## How we work
+## Acceptance Criteria
 
-1. Create a branch named after your ticket key (for example `aiml-07-w5-02`). Never push directly to `main`.
-
-2. Build your ticket in your part's folder. Commit often with clear messages.
-
-3. Open a pull request into `main` and submit the PR link on your ticket in the Internectual workspace.
-
-4. Review one teammate's pull request every week (comment and approve).
-
-5. The integration owner merges approved pull requests, makes everything run together, updates this README with run steps and the live demo link.
-
-
-
-_This repository is private during the sprint and becomes public afterwards so you can show it in your portfolio._
+- [x] All member folders (`part1_ml_delay`, `part2_agentic_support`, `part3_python_oop`, `part4_sql_analytics`) merged clean into repository root
+- [x] Execution script (`main.py` and `part3_python_oop/engine.py`) imports and calls interfaces from parts 1, 2, 3, and 4
+- [x] Root `README.md` contains setup steps, command examples, and folder architecture diagram
+- [x] Local end-to-end test run finishes with zero errors
