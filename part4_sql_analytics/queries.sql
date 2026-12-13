@@ -1,5 +1,6 @@
 -- BiteSpeed Hyperlocal - SQL Retention & Funnel Analytics Queries (SQLite)
--- Ticket: DA-0002-W3-02
+-- Ticket: DA-0002-W3-02 (Monthly Cohort Retention & Repeat Order Gap)
+-- Ticket: DA-0002-W3-03 (Multi-Stage Order Lifecycle Conversion Funnel)
 
 -- 1. Order-level customer retention & consecutive order interval analysis
 WITH customer_cohorts AS (
@@ -100,6 +101,7 @@ order_intervals AS (
 SELECT
     cohort_month,
     COUNT(DISTINCT customer_id) AS cohort_customers,
+    COUNT(DISTINCT CASE WHEN order_rank > 1 THEN customer_id END) AS repeat_customers,
     COUNT(*) AS total_orders,
     COUNT(days_since_prev_order) AS repeat_orders,
     ROUND(AVG(days_since_prev_order), 2) AS avg_repeat_gap_days
